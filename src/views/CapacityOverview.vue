@@ -1,0 +1,180 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import TreeNode from '../components/TreeNode.vue'
+import { capacityRecords, findNode, processTree } from '../mock/capacity'
+import type { CapacityRecord, ProcessNode } from '../types'
+
+const records = ref<CapacityRecord[]>(capacityRecords.map(item => ({ ...item })))
+const selectedId = ref('storage-system')
+const selectedNode = computed(() => findNode(processTree, selectedId.value) || processTree[0])
+const categoryFilter = ref('')
+const componentFilter = ref('')
+const processFilter = ref('')
+const startDate = ref('')
+const endDate = ref('')
+const applied = reactive({ category: '', component: '', process: '', startDate: '', endDate: '' })
+const treeKeyword = ref('')
+const treeCollapsed = ref(false)
+const expandAll = ref<boolean | undefined>(undefined)
+const currentPage = ref(1)
+const pageSize = 8
+const editingRecord = ref<CapacityRecord | null>(null)
+const editForm = reactive({ effectiveDate: '', standardCapacity: 0, remark: '' })
+const toastMessage = ref('')
+
+const categoryOptions = computed(() => processTree.map(node => ({ value: node.id, label: node.name })))
+const componentOptions = computed(() => processTree
+  .filter(node => !categoryFilter.value || node.id === categoryFilter.value)
+  .flatMap(node => (node.children || []).map(child => ({ value: child.id, label: child.name }))))
+const processOptions = computed(() => processTree.flatMap(category => (category.children || []).flatMap(component => {
+  if (categoryFilter.value && category.id !== categoryFilter.value) return []
+  if (componentFilter.value && component.id !== componentFilter.value) return []
+  return (component.children || []).map(node => ({ value: node.id, label: node.name }))
+})))
+
+function rowMatchesNode(row: CapacityRecord, node: ProcessNode) {
+  if (node.type === 'category') return row.categoryId === node.id
+  if (node.type === 'component') return row.componentId === node.id
+  return row.processId === node.id
+}
+
+const filteredRecords = computed(() => records.value.filter(row => (!applied.category || row.categoryId === applied.category)
+  && (!applied.component || row.componentId === applied.component)
+  && (!applied.process || row.processId === applied.process)
+  && (!applied.startDate || row.effectiveDate >= applied.startDate)
+  && (!applied.endDate || row.effectiveDate <= applied.endDate)))
+
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize)))
+const visibleRecords = computed(() => filteredRecords.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const filteredTree = computed(() => {
+  const term = treeKeyword.value.trim().toLowerCase()
+  if (!term) return processTree
+  const filterNodes = (nodes: ProcessNode[]): ProcessNode[] => nodes.flatMap(node => {
+    const children = node.children ? filterNodes(node.children) : []
+    if (node.name.toLowerCase().includes(term) || node.code?.toLowerCase().includes(term) || children.length) return [{ ...node, children }]
+    return []
+  })
+  return filterNodes(processTree)
+})
+
+function selectNode(node: ProcessNode) {
+  selectedId.value = node.id
+  currentPage.value = 1
+  if (node.type === 'category') { categoryFilter.value = node.id; componentFilter.value = ''; processFilter.value = '' }
+  if (node.type === 'component') {
+    componentFilter.value = node.id; processFilter.value = ''
+    categoryFilter.value = records.value.find(row => row.componentId === node.id)?.categoryId || ''
+  }
+  if (node.type === 'process') {
+    const row = records.value.find(item => item.processId === node.id)
+    categoryFilter.value = row?.categoryId || ''; componentFilter.value = row?.componentId || ''; processFilter.value = node.id
+  }
+  applyFilters()
+}
+
+function applyFilters() {
+  applied.category = categoryFilter.value
+  applied.component = componentFilter.value
+  applied.process = processFilter.value
+  applied.startDate = startDate.value
+  applied.endDate = endDate.value
+  currentPage.value = 1
+}
+
+function resetFilters() {
+  categoryFilter.value = ''; componentFilter.value = ''; processFilter.value = ''; startDate.value = ''; endDate.value = ''
+  Object.assign(applied, { category: '', component: '', process: '', startDate: '', endDate: '' })
+  currentPage.value = 1
+}
+
+function clearCategory() {
+  categoryFilter.value = ''; componentFilter.value = ''; processFilter.value = ''
+}
+
+function clearComponent() {
+  componentFilter.value = ''; processFilter.value = ''
+}
+
+function updateCategory(value: string) {
+  if (!value) return clearCategory()
+  categoryFilter.value = value; componentFilter.value = ''; processFilter.value = ''
+}
+
+function updateComponent(value: string) {
+  if (!value) return clearComponent()
+  componentFilter.value = value; processFilter.value = ''
+}
+
+function openEdit(record: CapacityRecord) {
+  editingRecord.value = record
+  editForm.effectiveDate = record.effectiveDate
+  editForm.standardCapacity = record.standardCapacity
+  editForm.remark = record.remark
+}
+
+function saveEdit() {
+  if (!editingRecord.value) return
+  Object.assign(editingRecord.value, editForm, { updatedAt: '2026-08-07 15:08', updatedBy: '王晓敏' })
+  editingRecord.value = null
+  toastMessage.value = '标准产能已保存（Mock）'
+  window.setTimeout(() => { toastMessage.value = '' }, 2200)
+}
+</script>
+
+<template>
+  <div class="page-wrap overview-page overview-compact">
+    <div v-if="toastMessage" class="toast"><span>✓</span>{{ toastMessage }}</div>
+    <section class="filter-card advanced-filter-card">
+      <div class="filter-title"><AppIcon name="filter" /><b>筛选条件</b></div>
+      <label class="field"><span>产品大类</span><SearchSelect :model-value="categoryFilter" :options="categoryOptions" placeholder="全部产品大类" @update:model-value="updateCategory" /></label>
+      <label class="field"><span>组件小类</span><SearchSelect :model-value="componentFilter" :options="componentOptions" placeholder="全部组件小类" @update:model-value="updateComponent" /></label>
+      <label class="field process-filter"><span>大工序</span><SearchSelect v-model="processFilter" :options="processOptions" placeholder="全部大工序" /></label>
+      <label class="field date-range-filter"><span>日期范围</span><div class="date-range-inputs"><div class="clearable-date"><input v-model="startDate" type="date" aria-label="开始日期" /><button v-if="startDate" type="button" title="清除开始日期" aria-label="清除开始日期" @click="startDate = ''">×</button></div><i>至</i><div class="clearable-date"><input v-model="endDate" type="date" aria-label="结束日期" /><button v-if="endDate" type="button" title="清除结束日期" aria-label="清除结束日期" @click="endDate = ''">×</button></div></div></label>
+      <div class="filter-actions"><button class="button ghost" @click="resetFilters">重置</button><button class="button primary small" @click="applyFilters"><AppIcon name="search" :size="15" />查询</button></div>
+    </section>
+
+    <section class="workspace-card" :class="{ 'tree-is-collapsed': treeCollapsed }">
+      <aside class="tree-panel">
+        <div class="panel-heading"><div><span class="panel-icon"><AppIcon name="tree" /></span><span><b>产品工序导航</b><small>按组织层级筛选</small></span></div><button class="plain-icon" title="收起导航" @click="treeCollapsed = true"><AppIcon name="arrow-left" /></button></div>
+        <div class="tree-search"><AppIcon name="search" :size="15" /><input v-model="treeKeyword" placeholder="搜索产品或工序" /></div>
+        <div class="tree-tools"><span>工艺知识库</span><div><button @click="expandAll = true">全部展开</button><button @click="expandAll = false">全部收起</button></div></div>
+        <div class="tree-list"><TreeNode v-for="node in filteredTree" :key="node.id" :node="node" :selected-id="selectedId" :expand-all="expandAll" @select="selectNode" /><div v-if="!filteredTree.length" class="empty-mini">未找到匹配节点</div></div>
+      </aside>
+      <button v-if="treeCollapsed" class="tree-restore" @click="treeCollapsed = false"><AppIcon name="tree" /><span>展开导航</span><AppIcon name="arrow-right" /></button>
+
+      <div class="data-panel">
+        <div class="data-heading"><div><h2>标准产能维护</h2><p>共 {{ filteredRecords.length }} 条数据</p></div></div>
+        <div class="table-wrap standard-table-wrap"><table class="data-table strict-table"><thead><tr><th>组件小类</th><th>大工序</th><th>日期</th><th class="number-col">标准产能（台/日）</th><th class="action-col">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="record in visibleRecords" :key="record.id">
+              <td><b>{{ record.component }}</b></td>
+              <td><b>{{ record.process }}</b></td>
+              <td><span class="date-cell"><AppIcon name="calendar" :size="15" />{{ record.effectiveDate }}</span></td>
+              <td class="number-col"><strong class="capacity-number">{{ record.standardCapacity }}</strong></td>
+              <td class="action-col"><button class="text-button" @click="openEdit(record)"><AppIcon name="edit" :size="15" />编辑</button></td>
+            </tr>
+            <tr v-if="!visibleRecords.length"><td colspan="5"><div class="empty-state"><AppIcon name="search" :size="28" /><b>暂无匹配数据</b><span>请调整筛选条件后重试</span></div></td></tr>
+          </tbody></table></div>
+        <footer class="table-footer"><span>显示 {{ filteredRecords.length ? (currentPage - 1) * pageSize + 1 : 0 }}–{{ Math.min(currentPage * pageSize, filteredRecords.length) }} 条，共 {{ filteredRecords.length }} 条</span><div class="pagination"><button :disabled="currentPage === 1" @click="currentPage--"><AppIcon name="chevron-right" class="flip" :size="14" /></button><button class="current">{{ currentPage }}</button><button :disabled="currentPage === pageCount" @click="currentPage++"><AppIcon name="chevron-right" :size="14" /></button></div></footer>
+      </div>
+    </section>
+
+    <div v-if="editingRecord" class="modal-backdrop" @mousedown.self="editingRecord = null">
+      <section class="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+        <header><div><span class="modal-icon"><AppIcon name="edit" /></span><span><h2 id="edit-title">编辑单条标准产能</h2></span></div><button class="modal-close" aria-label="关闭" @click="editingRecord = null">×</button></header>
+        <div class="modal-body">
+          <div class="form-grid modal-form strict-modal-form">
+            <label><span>日期</span><input v-model="editForm.effectiveDate" type="date" /></label>
+            <label><span>产品</span><input :value="editingRecord.component" disabled /></label>
+            <label><span>大工序</span><input :value="editingRecord.process" disabled /></label>
+            <label><span>标准日产能</span><input v-model.number="editForm.standardCapacity" type="number" min="0" /></label>
+            <label class="full"><span>备注</span><textarea v-model="editForm.remark" rows="3" maxlength="200"></textarea></label>
+          </div>
+        </div>
+        <footer><button class="button ghost" @click="editingRecord = null">取消</button><button class="button primary" @click="saveEdit"><AppIcon name="save" :size="16" />确认保存</button></footer>
+      </section>
+    </div>
+  </div>
+</template>
