@@ -19,7 +19,8 @@ const treeKeyword = ref('')
 const treeCollapsed = ref(false)
 const expandAll = ref<boolean | undefined>(undefined)
 const currentPage = ref(1)
-const pageSize = 8
+const pageSize = ref(10)
+const jumpPage = ref(1)
 const editingRecord = ref<CapacityRecord | null>(null)
 const editForm = reactive({ effectiveDate: '', standardCapacity: 0, remark: '' })
 const toastMessage = ref('')
@@ -46,8 +47,13 @@ const filteredRecords = computed(() => records.value.filter(row => (!applied.cat
   && (!applied.startDate || row.effectiveDate >= applied.startDate)
   && (!applied.endDate || row.effectiveDate <= applied.endDate)))
 
-const pageCount = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize)))
-const visibleRecords = computed(() => filteredRecords.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize.value)))
+const visibleRecords = computed(() => filteredRecords.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
+const adjacentPages = computed(() => {
+  const start = Math.max(1, currentPage.value - 2)
+  const end = Math.min(pageCount.value, currentPage.value + 2)
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index)
+})
 const filteredTree = computed(() => {
   const term = treeKeyword.value.trim().toLowerCase()
   if (!term) return processTree
@@ -81,12 +87,14 @@ function applyFilters() {
   applied.startDate = startDate.value
   applied.endDate = endDate.value
   currentPage.value = 1
+  jumpPage.value = 1
 }
 
 function resetFilters() {
   categoryFilter.value = ''; componentFilter.value = ''; processFilter.value = ''; startDate.value = ''; endDate.value = ''
   Object.assign(applied, { category: '', component: '', process: '', startDate: '', endDate: '' })
   currentPage.value = 1
+  jumpPage.value = 1
 }
 
 function clearCategory() {
@@ -121,6 +129,20 @@ function saveEdit() {
   toastMessage.value = '标准产能已保存（Mock）'
   window.setTimeout(() => { toastMessage.value = '' }, 2200)
 }
+
+function changePage(page: number) {
+  currentPage.value = Math.min(pageCount.value, Math.max(1, page))
+  jumpPage.value = currentPage.value
+}
+
+function changePageSize() {
+  currentPage.value = 1
+  jumpPage.value = 1
+}
+
+function jumpToPage() {
+  changePage(Number(jumpPage.value) || 1)
+}
 </script>
 
 <template>
@@ -145,7 +167,7 @@ function saveEdit() {
       <button v-if="treeCollapsed" class="tree-restore" @click="treeCollapsed = false"><AppIcon name="tree" /><span>展开导航</span><AppIcon name="arrow-right" /></button>
 
       <div class="data-panel">
-        <div class="data-heading"><div><h2>标准产能维护</h2><p>共 {{ filteredRecords.length }} 条数据</p></div></div>
+        <div class="data-heading"><div><h2>标准产能维护</h2></div></div>
         <div class="table-wrap standard-table-wrap"><table class="data-table strict-table"><thead><tr><th>组件小类</th><th>大工序</th><th>日期</th><th class="number-col">标准产能（台/日）</th><th class="action-col">操作</th></tr></thead>
           <tbody>
             <tr v-for="record in visibleRecords" :key="record.id">
@@ -157,7 +179,17 @@ function saveEdit() {
             </tr>
             <tr v-if="!visibleRecords.length"><td colspan="5"><div class="empty-state"><AppIcon name="search" :size="28" /><b>暂无匹配数据</b><span>请调整筛选条件后重试</span></div></td></tr>
           </tbody></table></div>
-        <footer class="table-footer"><span>显示 {{ filteredRecords.length ? (currentPage - 1) * pageSize + 1 : 0 }}–{{ Math.min(currentPage * pageSize, filteredRecords.length) }} 条，共 {{ filteredRecords.length }} 条</span><div class="pagination"><button :disabled="currentPage === 1" @click="currentPage--"><AppIcon name="chevron-right" class="flip" :size="14" /></button><button class="current">{{ currentPage }}</button><button :disabled="currentPage === pageCount" @click="currentPage++"><AppIcon name="chevron-right" :size="14" /></button></div></footer>
+        <footer class="table-footer enhanced-footer">
+          <div class="page-summary"><span>共 {{ filteredRecords.length }} 条</span><label>每页<select v-model.number="pageSize" @change="changePageSize"><option :value="10">10 条</option><option :value="20">20 条</option><option :value="50">50 条</option></select></label></div>
+          <div class="pagination enhanced-pagination">
+            <button :disabled="currentPage === 1" title="上一页" @click="changePage(currentPage - 1)"><AppIcon name="chevron-right" class="flip" :size="14" /></button>
+            <button v-if="adjacentPages[0] > 1" @click="changePage(1)">1</button><span v-if="adjacentPages[0] > 2">…</span>
+            <button v-for="page in adjacentPages" :key="page" :class="{ current: page === currentPage }" @click="changePage(page)">{{ page }}</button>
+            <span v-if="adjacentPages[adjacentPages.length - 1] < pageCount - 1">…</span><button v-if="adjacentPages[adjacentPages.length - 1] < pageCount" @click="changePage(pageCount)">{{ pageCount }}</button>
+            <button :disabled="currentPage === pageCount" title="下一页" @click="changePage(currentPage + 1)"><AppIcon name="chevron-right" :size="14" /></button>
+            <label class="page-jump">前往<input v-model.number="jumpPage" type="number" min="1" :max="pageCount" @keyup.enter="jumpToPage" />页</label><button class="jump-button" @click="jumpToPage">跳转</button>
+          </div>
+        </footer>
       </div>
     </section>
 
