@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import TreeNode from '../components/TreeNode.vue'
-import { capacityRecords, findNode, processTree } from '../mock/capacity'
+import { getBaseCapacity, updateBaseCapacity } from '../api/capacity'
+import { buildProcessTree, toCapacityRecords } from '../utils/capacity'
 import type { CapacityRecord, ProcessNode } from '../types'
 
-const records = ref<CapacityRecord[]>(capacityRecords.map(item => ({ ...item })))
-const selectedId = ref('storage-system')
-const selectedNode = computed(() => findNode(processTree, selectedId.value) || processTree[0])
+const records = ref<CapacityRecord[]>([])
+const processTree = ref<ProcessNode[]>([])
+const selectedId = ref('')
 const categoryFilter = ref('')
 const componentFilter = ref('')
 const processFilter = ref('')
@@ -22,24 +23,20 @@ const currentPage = ref(1)
 const pageSize = ref(10)
 const jumpPage = ref(1)
 const editingRecord = ref<CapacityRecord | null>(null)
-const editForm = reactive({ effectiveDate: '', standardCapacity: 0, remark: '' })
 const toastMessage = ref('')
-
-const categoryOptions = computed(() => processTree.map(node => ({ value: node.id, label: node.name })))
-const componentOptions = computed(() => processTree
+const loading = ref(false)
+const saving = ref(false)
+type CapacityType = 1 | 2
+const editForm = reactive({ effectiveDate: '', endDate: '', standardCapacity: 0, capacityType: 1 as CapacityType })
+const categoryOptions = computed(() => processTree.value.map(node => ({ value: node.id, label: node.name })))
+const componentOptions = computed(() => processTree.value
   .filter(node => !categoryFilter.value || node.id === categoryFilter.value)
   .flatMap(node => (node.children || []).map(child => ({ value: child.id, label: child.name }))))
-const processOptions = computed(() => processTree.flatMap(category => (category.children || []).flatMap(component => {
+const processOptions = computed(() => processTree.value.flatMap(category => (category.children || []).flatMap(component => {
   if (categoryFilter.value && category.id !== categoryFilter.value) return []
   if (componentFilter.value && component.id !== componentFilter.value) return []
   return (component.children || []).map(node => ({ value: node.id, label: node.name }))
 })))
-
-function rowMatchesNode(row: CapacityRecord, node: ProcessNode) {
-  if (node.type === 'category') return row.categoryId === node.id
-  if (node.type === 'component') return row.componentId === node.id
-  return row.processId === node.id
-}
 
 const filteredRecords = computed(() => records.value.filter(row => (!applied.category || row.categoryId === applied.category)
   && (!applied.component || row.componentId === applied.component)
@@ -56,14 +53,32 @@ const adjacentPages = computed(() => {
 })
 const filteredTree = computed(() => {
   const term = treeKeyword.value.trim().toLowerCase()
-  if (!term) return processTree
+  if (!term) return processTree.value
   const filterNodes = (nodes: ProcessNode[]): ProcessNode[] => nodes.flatMap(node => {
     const children = node.children ? filterNodes(node.children) : []
     if (node.name.toLowerCase().includes(term) || node.code?.toLowerCase().includes(term) || children.length) return [{ ...node, children }]
     return []
   })
-  return filterNodes(processTree)
+  return filterNodes(processTree.value)
 })
+
+async function loadRecords() {
+  loading.value = true
+  try {
+    records.value = toCapacityRecords(await getBaseCapacity())
+    processTree.value = buildProcessTree(records.value)
+    if (!selectedId.value) selectedId.value = processTree.value[0]?.id || ''
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '标准产能加载失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function showToast(message: string) {
+  toastMessage.value = message
+  window.setTimeout(() => { toastMessage.value = '' }, 2300)
+}
 
 function selectNode(node: ProcessNode) {
   selectedId.value = node.id
@@ -118,16 +133,38 @@ function updateComponent(value: string) {
 function openEdit(record: CapacityRecord) {
   editingRecord.value = record
   editForm.effectiveDate = record.effectiveDate
+  editForm.endDate = record.endDate
   editForm.standardCapacity = record.standardCapacity
-  editForm.remark = record.remark
+  editForm.capacityType = record.priority === 2 ? 2 : 1
 }
 
-function saveEdit() {
+function capacityTypeLabel(priority: number) {
+  return priority === 2 ? '临时产能' : '长期产能'
+}
+
+async function saveEdit() {
   if (!editingRecord.value) return
-  Object.assign(editingRecord.value, editForm, { updatedAt: '2026-08-07 15:08', updatedBy: '王晓敏' })
-  editingRecord.value = null
-  toastMessage.value = '标准产能已保存（Mock）'
-  window.setTimeout(() => { toastMessage.value = '' }, 2200)
+  if (editForm.standardCapacity < 0 || !editForm.effectiveDate) return showToast('请填写正确的日期和产能')
+  if (editForm.endDate && editForm.endDate < editForm.effectiveDate) return showToast('结束日期不能早于开始日期')
+  if (editForm.capacityType === 2 && !editForm.endDate) return showToast('临时产能必须填写结束日期')
+  saving.value = true
+  try {
+    await updateBaseCapacity(editingRecord.value.id, {
+      startDate: editForm.effectiveDate,
+      endDate: editForm.endDate || null,
+      capacity: editForm.standardCapacity,
+      priority: editForm.capacityType,
+      memo: capacityTypeLabel(editForm.capacityType),
+      operator: '王晓敏',
+    })
+    await loadRecords()
+    editingRecord.value = null
+    showToast('产能新版本已保存')
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '保存失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 function changePage(page: number) {
@@ -143,6 +180,8 @@ function changePageSize() {
 function jumpToPage() {
   changePage(Number(jumpPage.value) || 1)
 }
+
+onMounted(loadRecords)
 </script>
 
 <template>
@@ -168,16 +207,18 @@ function jumpToPage() {
 
       <div class="data-panel">
         <div class="data-heading"><div><h2>标准产能维护</h2></div></div>
-        <div class="table-wrap standard-table-wrap"><table class="data-table strict-table"><thead><tr><th>组件小类</th><th>大工序</th><th>日期</th><th class="number-col">标准产能（台/日）</th><th class="action-col">操作</th></tr></thead>
+        <div class="table-wrap standard-table-wrap"><table class="data-table strict-table"><thead><tr><th>组件小类</th><th>大工序</th><th>资源编码</th><th>类别</th><th>生效日期</th><th class="number-col">产能（台/日）</th><th class="action-col">操作</th></tr></thead>
           <tbody>
             <tr v-for="record in visibleRecords" :key="record.id">
               <td><b>{{ record.component }}</b></td>
               <td><b>{{ record.process }}</b></td>
+              <td><b>{{ record.resourceKey }}</b></td>
+              <td><span class="capacity-type" :class="record.priority === 2 ? 'temporary' : 'long-term'">{{ capacityTypeLabel(record.priority) }}</span></td>
               <td><span class="date-cell"><AppIcon name="calendar" :size="15" />{{ record.effectiveDate }}</span></td>
               <td class="number-col"><strong class="capacity-number">{{ record.standardCapacity }}</strong></td>
               <td class="action-col"><button class="text-button" @click="openEdit(record)"><AppIcon name="edit" :size="15" />编辑</button></td>
             </tr>
-            <tr v-if="!visibleRecords.length"><td colspan="5"><div class="empty-state"><AppIcon name="search" :size="28" /><b>暂无匹配数据</b><span>请调整筛选条件后重试</span></div></td></tr>
+            <tr v-if="!visibleRecords.length"><td colspan="7"><div class="empty-state"><AppIcon name="search" :size="28" /><b>{{ loading ? '正在加载数据' : '暂无匹配数据' }}</b><span>{{ loading ? '请稍候…' : '请调整筛选条件后重试' }}</span></div></td></tr>
           </tbody></table></div>
         <footer class="table-footer enhanced-footer">
           <div class="page-summary"><span>共 {{ filteredRecords.length }} 条</span><label>每页<select v-model.number="pageSize" @change="changePageSize"><option :value="10">10 条</option><option :value="20">20 条</option><option :value="50">50 条</option></select></label></div>
@@ -198,14 +239,17 @@ function jumpToPage() {
         <header><div><span class="modal-icon"><AppIcon name="edit" /></span><span><h2 id="edit-title">编辑单条标准产能</h2></span></div><button class="modal-close" aria-label="关闭" @click="editingRecord = null">×</button></header>
         <div class="modal-body">
           <div class="form-grid modal-form strict-modal-form">
-            <label><span>日期</span><input v-model="editForm.effectiveDate" type="date" /></label>
+            <label><span>开始日期</span><input v-model="editForm.effectiveDate" type="date" /></label>
+            <label><span>结束日期</span><input v-model="editForm.endDate" type="date" /></label>
             <label><span>产品</span><input :value="editingRecord.component" disabled /></label>
             <label><span>大工序</span><input :value="editingRecord.process" disabled /></label>
+            <label><span>资源编码</span><input :value="editingRecord.resourceKey" disabled /></label>
+            <label><span>类别</span><select v-model.number="editForm.capacityType"><option :value="1">长期产能</option><option :value="2">临时产能</option></select></label>
             <label><span>标准日产能</span><input v-model.number="editForm.standardCapacity" type="number" min="0" /></label>
-            <label class="full"><span>备注</span><textarea v-model="editForm.remark" rows="3" maxlength="200"></textarea></label>
+            <div class="capacity-rule-hint full">类别会同时写入 T_PP_BASE_PROC_CAP.PRIORITY（1=长期，2=临时）和 MEMO。临时产能到期后，系统自动恢复使用当天有效的长期产能。</div>
           </div>
         </div>
-        <footer><button class="button ghost" @click="editingRecord = null">取消</button><button class="button primary" @click="saveEdit"><AppIcon name="save" :size="16" />确认保存</button></footer>
+        <footer><button class="button ghost" :disabled="saving" @click="editingRecord = null">取消</button><button class="button primary" :disabled="saving" @click="saveEdit"><AppIcon name="save" :size="16" />{{ saving ? '保存中…' : '确认保存' }}</button></footer>
       </section>
     </div>
   </div>

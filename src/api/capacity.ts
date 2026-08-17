@@ -1,0 +1,46 @@
+import type { ActualCapacitySaveItem, BaseProcCap, ProdProcCap } from '../types'
+
+interface ApiResult<T> {
+  code: number
+  data: T
+  message: string
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+  })
+  if (!response.ok) throw new Error(`请求失败（${response.status}）`)
+  const result = await response.json() as ApiResult<T>
+  if (result.code !== 0) throw new Error(result.message || '接口请求失败')
+  return result.data
+}
+
+export function getBaseCapacity() {
+  return request<BaseProcCap[]>('/api/capacity/base')
+}
+
+export function updateBaseCapacity(guid: string, data: {
+  startDate: string
+  endDate: string | null
+  capacity: number
+  priority: number
+  memo: string
+  operator: string
+}) {
+  return request<BaseProcCap>(`/api/capacity/base/${encodeURIComponent(guid)}`, {
+    method: 'PUT', body: JSON.stringify(data),
+  })
+}
+
+export function getActualCapacity(zjdl: string, zjxl: string, month: string) {
+  const params = new URLSearchParams({ zjdl, zjxl, month })
+  return request<ProdProcCap[]>(`/api/capacity/actual?${params}`)
+}
+
+export function saveActualCapacity(items: ActualCapacitySaveItem[], operator = '王晓敏') {
+  return request<number>('/api/capacity/actual/batch', {
+    method: 'POST', body: JSON.stringify({ operator, items }),
+  })
+}

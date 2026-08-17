@@ -19,7 +19,7 @@ const route = useRoute()
         <router-link to="/" :class="{ active: route.name === 'overview' }">
           <AppIcon name="dashboard" :size="17" />产能总览
         </router-link>
-        <router-link to="/capacity/storage-converter" :class="{ active: route.name === 'maintenance' }">
+        <router-link to="/capacity" :class="{ active: route.name === 'maintenance' }">
           <AppIcon name="calendar" :size="17" />实际产能
         </router-link>
       </nav>

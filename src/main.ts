@@ -9,7 +9,7 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'overview', component: CapacityOverview },
-    { path: '/capacity/:id', name: 'maintenance', component: CapacityMaintenance },
+    { path: '/capacity/:id?', name: 'maintenance', component: CapacityMaintenance },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
   scrollBehavior(to) {
