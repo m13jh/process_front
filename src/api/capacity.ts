@@ -1,4 +1,4 @@
-import type { ActualCapacitySaveItem, BaseProcCap, ProdProcCap } from '../types'
+import type { ActualCapacitySaveItem, BaseProcCap, ProcessResourceRelation, ProdProcCap } from '../types'
 
 interface ApiResult<T> {
   code: number
@@ -19,6 +19,27 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function getBaseCapacity() {
   return request<BaseProcCap[]>('/api/capacity/base')
+}
+
+export function getProcessRelations() {
+  return request<ProcessResourceRelation[]>('/api/capacity/relations')
+}
+
+export function createBaseCapacity(data: {
+  zjdl: string
+  zjxl: string
+  processKey: string
+  resourceKey: string
+  startDate: string
+  endDate: string | null
+  capacity: number
+  priority: number
+  memo: string
+  operator: string
+}) {
+  return request<BaseProcCap>('/api/capacity/base', {
+    method: 'POST', body: JSON.stringify(data),
+  })
 }
 
 export function updateBaseCapacity(guid: string, data: {

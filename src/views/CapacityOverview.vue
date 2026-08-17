@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import TreeNode from '../components/TreeNode.vue'
-import { getBaseCapacity, updateBaseCapacity } from '../api/capacity'
-import { buildProcessTree, toCapacityRecords } from '../utils/capacity'
-import type { CapacityRecord, ProcessNode } from '../types'
+import { createBaseCapacity, getBaseCapacity, getProcessRelations, updateBaseCapacity } from '../api/capacity'
+import { buildProcessTree, relationKey, toCapacityRecords, unconfiguredCapacityRecord } from '../utils/capacity'
+import type { CapacityRecord, ProcessNode, ProcessResourceRelation } from '../types'
 
+const router = useRouter()
 const records = ref<CapacityRecord[]>([])
+const relations = ref<ProcessResourceRelation[]>([])
 const processTree = ref<ProcessNode[]>([])
 const selectedId = ref('')
 const categoryFilter = ref('')
@@ -28,6 +31,8 @@ const loading = ref(false)
 const saving = ref(false)
 type CapacityType = 1 | 2
 const editForm = reactive({ effectiveDate: '', endDate: '', standardCapacity: 0, capacityType: 1 as CapacityType })
+const now = new Date()
+const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 const categoryOptions = computed(() => processTree.value.map(node => ({ value: node.id, label: node.name })))
 const componentOptions = computed(() => processTree.value
   .filter(node => !categoryFilter.value || node.id === categoryFilter.value)
@@ -38,7 +43,32 @@ const processOptions = computed(() => processTree.value.flatMap(category => (cat
   return (component.children || []).map(node => ({ value: node.id, label: node.name }))
 })))
 
-const filteredRecords = computed(() => records.value.filter(row => (!applied.category || row.categoryId === applied.category)
+/** 同一工序资源当天只展示一条：临时产能优先，否则使用长期产能。 */
+const currentEffectiveRecords = computed(() => {
+  const selected = new Map<string, CapacityRecord>()
+  records.value
+    .filter(row => row.effectiveDate <= todayKey && (!row.endDate || row.endDate >= todayKey))
+    .forEach(row => {
+      const key = `${row.categoryCode}|${row.componentCode}|${row.processCode}|${row.resourceKey}`
+      const current = selected.get(key)
+      const isHigherPriority = !current || row.priority > current.priority
+      const isNewerSamePriority = current && row.priority === current.priority
+        && (row.effectiveDate > current.effectiveDate
+          || (row.effectiveDate === current.effectiveDate && row.updatedAt > current.updatedAt))
+      if (isHigherPriority || isNewerSamePriority) selected.set(key, row)
+    })
+  const rows: CapacityRecord[] = []
+  const visited = new Set<string>()
+  relations.value.forEach(relation => {
+    const key = relationKey(relation)
+    if (visited.has(key)) return
+    visited.add(key)
+    rows.push(selected.get(key) || unconfiguredCapacityRecord(relation))
+  })
+  return rows
+})
+
+const filteredRecords = computed(() => currentEffectiveRecords.value.filter(row => (!applied.category || row.categoryId === applied.category)
   && (!applied.component || row.componentId === applied.component)
   && (!applied.process || row.processId === applied.process)
   && (!applied.startDate || row.effectiveDate >= applied.startDate)
@@ -65,8 +95,10 @@ const filteredTree = computed(() => {
 async function loadRecords() {
   loading.value = true
   try {
-    records.value = toCapacityRecords(await getBaseCapacity())
-    processTree.value = buildProcessTree(records.value)
+    const [relationRows, capacityRows] = await Promise.all([getProcessRelations(), getBaseCapacity()])
+    relations.value = relationRows
+    records.value = toCapacityRecords(capacityRows, relationRows)
+    processTree.value = buildProcessTree(relationRows)
     if (!selectedId.value) selectedId.value = processTree.value[0]?.id || ''
   } catch (error) {
     showToast(error instanceof Error ? error.message : '标准产能加载失败')
@@ -86,11 +118,12 @@ function selectNode(node: ProcessNode) {
   if (node.type === 'category') { categoryFilter.value = node.id; componentFilter.value = ''; processFilter.value = '' }
   if (node.type === 'component') {
     componentFilter.value = node.id; processFilter.value = ''
-    categoryFilter.value = records.value.find(row => row.componentId === node.id)?.categoryId || ''
+    categoryFilter.value = processTree.value.find(category => category.children?.some(component => component.id === node.id))?.id || ''
   }
   if (node.type === 'process') {
-    const row = records.value.find(item => item.processId === node.id)
-    categoryFilter.value = row?.categoryId || ''; componentFilter.value = row?.componentId || ''; processFilter.value = node.id
+    const category = processTree.value.find(item => item.children?.some(component => component.children?.some(process => process.id === node.id)))
+    const component = category?.children?.find(item => item.children?.some(process => process.id === node.id))
+    categoryFilter.value = category?.id || ''; componentFilter.value = component?.id || ''; processFilter.value = node.id
   }
   applyFilters()
 }
@@ -132,14 +165,14 @@ function updateComponent(value: string) {
 
 function openEdit(record: CapacityRecord) {
   editingRecord.value = record
-  editForm.effectiveDate = record.effectiveDate
+  editForm.effectiveDate = record.effectiveDate || todayKey
   editForm.endDate = record.endDate
-  editForm.standardCapacity = record.standardCapacity
+  editForm.standardCapacity = record.configured ? record.standardCapacity : 0
   editForm.capacityType = record.priority === 2 ? 2 : 1
 }
 
 function capacityTypeLabel(priority: number) {
-  return priority === 2 ? '临时产能' : '长期产能'
+  return priority === 2 ? '临时产能' : priority === 1 ? '长期产能' : '未配置'
 }
 
 async function saveEdit() {
@@ -149,17 +182,28 @@ async function saveEdit() {
   if (editForm.capacityType === 2 && !editForm.endDate) return showToast('临时产能必须填写结束日期')
   saving.value = true
   try {
-    await updateBaseCapacity(editingRecord.value.id, {
+    const data = {
       startDate: editForm.effectiveDate,
       endDate: editForm.endDate || null,
       capacity: editForm.standardCapacity,
       priority: editForm.capacityType,
       memo: capacityTypeLabel(editForm.capacityType),
       operator: '王晓敏',
-    })
+    }
+    if (editingRecord.value.configured) {
+      await updateBaseCapacity(editingRecord.value.id, data)
+    } else {
+      await createBaseCapacity({
+        ...data,
+        zjdl: editingRecord.value.categoryCode,
+        zjxl: editingRecord.value.componentCode,
+        processKey: editingRecord.value.processCode,
+        resourceKey: editingRecord.value.resourceKey,
+      })
+    }
     await loadRecords()
     editingRecord.value = null
-    showToast('产能新版本已保存')
+    showToast('产能配置已保存')
   } catch (error) {
     showToast(error instanceof Error ? error.message : '保存失败')
   } finally {
@@ -198,25 +242,25 @@ onMounted(loadRecords)
 
     <section class="workspace-card" :class="{ 'tree-is-collapsed': treeCollapsed }">
       <aside class="tree-panel">
-        <div class="panel-heading"><div><span class="panel-icon"><AppIcon name="tree" /></span><span><b>产品工序导航</b><small>按组织层级筛选</small></span></div><button class="plain-icon" title="收起导航" @click="treeCollapsed = true"><AppIcon name="arrow-left" /></button></div>
+        <div class="panel-heading"><div><span class="panel-icon"><AppIcon name="tree" /></span><span><b>产品工序导航</b></span></div><button class="plain-icon" title="收起导航" @click="treeCollapsed = true"><AppIcon name="arrow-left" /></button></div>
         <div class="tree-search"><AppIcon name="search" :size="15" /><input v-model="treeKeyword" placeholder="搜索产品或工序" /></div>
-        <div class="tree-tools"><span>工艺知识库</span><div><button @click="expandAll = true">全部展开</button><button @click="expandAll = false">全部收起</button></div></div>
+        <div class="tree-tools"><span></span><div><button @click="expandAll = true">全部展开</button><button @click="expandAll = false">全部收起</button></div></div>
         <div class="tree-list"><TreeNode v-for="node in filteredTree" :key="node.id" :node="node" :selected-id="selectedId" :expand-all="expandAll" @select="selectNode" /><div v-if="!filteredTree.length" class="empty-mini">未找到匹配节点</div></div>
       </aside>
       <button v-if="treeCollapsed" class="tree-restore" @click="treeCollapsed = false"><AppIcon name="tree" /><span>展开导航</span><AppIcon name="arrow-right" /></button>
 
       <div class="data-panel">
-        <div class="data-heading"><div><h2>标准产能维护</h2></div></div>
+        <div class="data-heading"><div><h2>标准产能维护</h2></div><button class="button primary" @click="router.push('/capacity')"><AppIcon name="calendar" :size="16" />维护实际产能</button></div>
         <div class="table-wrap standard-table-wrap"><table class="data-table strict-table"><thead><tr><th>组件小类</th><th>大工序</th><th>资源编码</th><th>类别</th><th>生效日期</th><th class="number-col">产能（台/日）</th><th class="action-col">操作</th></tr></thead>
           <tbody>
             <tr v-for="record in visibleRecords" :key="record.id">
               <td><b>{{ record.component }}</b></td>
               <td><b>{{ record.process }}</b></td>
               <td><b>{{ record.resourceKey }}</b></td>
-              <td><span class="capacity-type" :class="record.priority === 2 ? 'temporary' : 'long-term'">{{ capacityTypeLabel(record.priority) }}</span></td>
-              <td><span class="date-cell"><AppIcon name="calendar" :size="15" />{{ record.effectiveDate }}</span></td>
-              <td class="number-col"><strong class="capacity-number">{{ record.standardCapacity }}</strong></td>
-              <td class="action-col"><button class="text-button" @click="openEdit(record)"><AppIcon name="edit" :size="15" />编辑</button></td>
+              <td><span class="capacity-type" :class="record.priority === 2 ? 'temporary' : record.priority === 1 ? 'long-term' : 'unconfigured'">{{ capacityTypeLabel(record.priority) }}</span></td>
+              <td><span v-if="record.effectiveDate" class="date-cell"><AppIcon name="calendar" :size="15" />{{ record.effectiveDate }}</span><span v-else>—</span></td>
+              <td class="number-col"><strong v-if="record.configured" class="capacity-number">{{ record.standardCapacity }}</strong><span v-else>—</span></td>
+              <td class="action-col"><button class="text-button" @click="openEdit(record)"><AppIcon name="edit" :size="15" />{{ record.configured ? '编辑' : '配置' }}</button></td>
             </tr>
             <tr v-if="!visibleRecords.length"><td colspan="7"><div class="empty-state"><AppIcon name="search" :size="28" /><b>{{ loading ? '正在加载数据' : '暂无匹配数据' }}</b><span>{{ loading ? '请稍候…' : '请调整筛选条件后重试' }}</span></div></td></tr>
           </tbody></table></div>
@@ -236,7 +280,7 @@ onMounted(loadRecords)
 
     <div v-if="editingRecord" class="modal-backdrop" @mousedown.self="editingRecord = null">
       <section class="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
-        <header><div><span class="modal-icon"><AppIcon name="edit" /></span><span><h2 id="edit-title">编辑单条标准产能</h2></span></div><button class="modal-close" aria-label="关闭" @click="editingRecord = null">×</button></header>
+        <header><div><span class="modal-icon"><AppIcon name="edit" /></span><span><h2 id="edit-title">{{ editingRecord.configured ? '编辑单条标准产能' : '新增标准产能' }}</h2></span></div><button class="modal-close" aria-label="关闭" @click="editingRecord = null">×</button></header>
         <div class="modal-body">
           <div class="form-grid modal-form strict-modal-form">
             <label><span>开始日期</span><input v-model="editForm.effectiveDate" type="date" /></label>
@@ -246,7 +290,7 @@ onMounted(loadRecords)
             <label><span>资源编码</span><input :value="editingRecord.resourceKey" disabled /></label>
             <label><span>类别</span><select v-model.number="editForm.capacityType"><option :value="1">长期产能</option><option :value="2">临时产能</option></select></label>
             <label><span>标准日产能</span><input v-model.number="editForm.standardCapacity" type="number" min="0" /></label>
-            <div class="capacity-rule-hint full">类别会同时写入 T_PP_BASE_PROC_CAP.PRIORITY（1=长期，2=临时）和 MEMO。临时产能到期后，系统自动恢复使用当天有效的长期产能。</div>
+            <div class="capacity-rule-hint full">临时产能在有效期内优先生效，到期后自动恢复长期产能。</div>
           </div>
         </div>
         <footer><button class="button ghost" :disabled="saving" @click="editingRecord = null">取消</button><button class="button primary" :disabled="saving" @click="saveEdit"><AppIcon name="save" :size="16" />{{ saving ? '保存中…' : '确认保存' }}</button></footer>

@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import SearchSelect from '../components/SearchSelect.vue'
-import { getActualCapacity, getBaseCapacity, saveActualCapacity } from '../api/capacity'
-import { buildActualRows, buildProcessTree, findNode, toCapacityRecords } from '../utils/capacity'
-import type { ActualCapacitySaveItem, ActualRow, CapacityRecord } from '../types'
+import { getActualCapacity, getBaseCapacity, getProcessRelations, saveActualCapacity } from '../api/capacity'
+import { buildActualRows, buildProcessTree, componentId as makeComponentId, findNode, toCapacityRecords } from '../utils/capacity'
+import type { ActualCapacitySaveItem, ActualRow, CapacityRecord, ProcessResourceRelation } from '../types'
 
 const route = useRoute()
 const router = useRouter()
 const baseRecords = ref<CapacityRecord[]>([])
-const processTree = computed(() => buildProcessTree(baseRecords.value))
+const relations = ref<ProcessResourceRelation[]>([])
+const processTree = computed(() => buildProcessTree(relations.value))
 const componentId = computed(() => String(route.params.id || ''))
 const componentNode = computed(() => findNode(processTree.value, componentId.value) || { name: '未选择组件' })
 const componentRecords = computed(() => baseRecords.value.filter(row => row.componentId === componentId.value))
-const componentOptions = computed(() => baseRecords.value.reduce<{ value: string; label: string }[]>((list, row) => {
-  if (!list.some(item => item.value === row.componentId)) list.push({ value: row.componentId, label: row.component })
-  return list
-}, []))
+const componentRelations = computed(() => relations.value.filter(row =>
+  makeComponentId(row.categoryCode, row.componentCode) === componentId.value))
+const componentOptions = computed(() => processTree.value.flatMap(category =>
+  (category.children || []).map(component => ({ value: component.id, label: component.name }))))
 const now = new Date()
 const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 const month = ref(todayKey.slice(0, 7))
@@ -34,15 +35,17 @@ const filling = ref(false)
 const fillSource = ref<{ top: number; bottom: number; left: number; right: number } | null>(null)
 
 watch([componentId, month], () => {
-  if (baseRecords.value.length && componentRecords.value.length) loadActualRows()
+  if (relations.value.length && componentRelations.value.length) loadActualRows()
 })
 
 async function loadPage() {
   loading.value = true
   try {
-    baseRecords.value = toCapacityRecords(await getBaseCapacity())
+    const [relationRows, capacityRows] = await Promise.all([getProcessRelations(), getBaseCapacity()])
+    relations.value = relationRows
+    baseRecords.value = toCapacityRecords(capacityRows, relationRows)
     const options = componentOptions.value
-    if (!options.length) return toast('没有可维护的标准产能数据')
+    if (!options.length) return toast('工艺模板中没有可维护的组件工序数据')
     if (!options.some(item => item.value === componentId.value)) {
       await router.replace({ name: 'maintenance', params: { id: options[0].value } })
     }
@@ -55,12 +58,12 @@ async function loadPage() {
 }
 
 async function loadActualRows() {
-  const first = componentRecords.value[0]
+  const first = componentRelations.value[0]
   if (!first) return
   loading.value = true
   try {
-    const actual = await getActualCapacity(first.category, first.component, month.value)
-    const rows = buildActualRows(componentRecords.value, actual)
+    const actual = await getActualCapacity(first.categoryCode, first.componentCode, month.value)
+    const rows = buildActualRows(componentRelations.value, actual)
     actualRows.value = rows
     originalValues.value = Object.fromEntries(rows.flatMap(row => matrixDates.value.map(date => [
       cellKey(row, date), normalizeCapacity(row.values[date]),
@@ -75,6 +78,16 @@ async function loadActualRows() {
 
 function selectComponent(value: string) {
   router.replace({ name: 'maintenance', params: { id: value } })
+}
+
+function confirmDiscardChanges() {
+  return dirtyCount.value === 0 || window.confirm(`当前有 ${dirtyCount.value} 项修改尚未保存，离开后将丢失。确定继续吗？`)
+}
+
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!dirtyCount.value) return
+  event.preventDefault()
+  event.returnValue = ''
 }
 
 function toast(message: string) {
@@ -102,9 +115,18 @@ const calendarCells = computed<CalendarCell[]>(() => {
 })
 
 function changeMonth(delta: number) {
+  if (!confirmDiscardChanges()) return
   const [year, mon] = month.value.split('-').map(Number)
   const next = new Date(year, mon - 1 + delta, 1)
   month.value = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`
+  selectedDate.value = `${month.value}-01`
+}
+
+function goToday() {
+  const todayMonth = todayKey.slice(0, 7)
+  if (month.value !== todayMonth && !confirmDiscardChanges()) return
+  month.value = todayMonth
+  selectedDate.value = todayKey
 }
 
 function effectiveCapacityFor(row: ActualRow, date: string) {
@@ -151,6 +173,31 @@ function normalizeCapacity(value: unknown): number | null {
   if (value === '' || value == null) return null
   const number = Number(value)
   return Number.isFinite(number) ? number : null
+}
+
+const referenceDate = computed(() => selectedDate.value.startsWith(`${month.value}-`)
+  ? selectedDate.value : `${month.value}-01`)
+
+function referenceCapacityFor(row: ActualRow) {
+  return effectiveCapacityFor(row, referenceDate.value)
+}
+
+const chartColors = ['#6d5ce8', '#2787d8', '#29a77f', '#e09a2d', '#d95c75', '#7b879c']
+const chartMaxValue = computed(() => {
+  const max = Math.max(0, ...actualRows.value.flatMap(row => matrixDates.value
+    .map(date => normalizeCapacity(row.values[date]) || 0)))
+  return Math.max(10, Math.ceil(max / 10) * 10)
+})
+const chartTicks = computed(() => Array.from({ length: 4 }, (_, index) =>
+  Math.round(chartMaxValue.value * (4 - index) / 4)))
+
+function chartBarHeight(row: ActualRow, date: string) {
+  return `${(normalizeCapacity(row.values[date]) || 0) / chartMaxValue.value * 100}%`
+}
+
+function chartBarTitle(row: ActualRow, date: string) {
+  const actual = normalizeCapacity(row.values[date])
+  return `${row.process} ${shortDate(date)}：${actual == null ? '未录入' : `${actual} 件`}；${capacityHint(row, date)}`
 }
 
 function isDirty(row: ActualRow, date: string) {
@@ -299,27 +346,76 @@ async function saveActuals() {
 
 onMounted(() => {
   document.addEventListener('mouseup', finishPointerAction)
+  window.addEventListener('beforeunload', handleBeforeUnload)
   loadPage()
 })
-onUnmounted(() => document.removeEventListener('mouseup', finishPointerAction))
+onUnmounted(() => {
+  document.removeEventListener('mouseup', finishPointerAction)
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+})
+onBeforeRouteLeave(confirmDiscardChanges)
+onBeforeRouteUpdate(confirmDiscardChanges)
 </script>
 
 <template>
   <div class="page-wrap actual-page" @copy="copySelection" @paste="pasteCells">
     <div v-if="toastMessage" class="toast"><span>✓</span>{{ toastMessage }}</div>
     <section class="actual-page-toolbar">
-      <div><button class="back-button" @click="router.push('/')"><AppIcon name="arrow-left" />返回产能总览</button><h1>实际产能维护</h1><p>按物品维护每日实际生产件数，日历与明细表实时联动。</p></div>
+      <div><button class="back-button" @click="router.push('/')"><AppIcon name="arrow-left" />返回产能总览</button><h1>实际产能维护</h1></div>
       <label><span>当前组件小类</span><SearchSelect :model-value="componentId" :options="componentOptions" @update:model-value="selectComponent" /></label>
     </section>
 
     <section class="maintenance-card actual-only-card">
       <header class="section-header">
-        <div><span class="section-number purple"><AppIcon name="calendar" :size="17" /></span><span><h2>{{ componentNode.name }}实际产能日历</h2><p>每天展示各物品实际生产件数</p></span></div>
+        <div><span class="section-number purple"><AppIcon name="calendar" :size="17" /></span><span><h2>{{ componentNode.name }}实际产能</h2></span></div>
         <div class="legend"><span><i class="normal"></i>达标</span><span><i class="warning"></i>产能不足</span><span><i class="danger"></i>超出当前产能 20%</span><span><i class="unconfigured"></i>未配置基准</span><span><i class="empty"></i>未录入</span></div>
       </header>
+
+      <div class="matrix-section excel-section">
+        <div class="matrix-heading">
+          <div><h3>物品实际生产明细</h3></div>
+          <div class="matrix-actions"><span v-if="dirtyCount" class="dirty-count">待保存 {{ dirtyCount }} 格</span><span v-if="normalizedSelection" class="selection-count">已选 {{ normalizedSelection.bottom - normalizedSelection.top + 1 }} × {{ normalizedSelection.right - normalizedSelection.left + 1 }}</span><button class="button ghost small" @click="copySelection()"><AppIcon name="clipboard" :size="15" />复制选区</button><button class="button ghost small" @click="pasteCells()"><AppIcon name="clipboard" :size="15" />粘贴</button><button class="button primary small" :disabled="saving || loading" @click="saveActuals"><AppIcon name="save" :size="15" />{{ saving ? '保存中…' : dirtyCount ? `保存 ${dirtyCount} 项修改` : '保存' }}</button></div>
+        </div>
+        <div class="matrix-wrap excel-wrap">
+          <table class="capacity-matrix excel-matrix" :style="{ width: `${548 + matrixDates.length * 78}px`, minWidth: `${548 + matrixDates.length * 78}px` }">
+            <thead><tr><th class="row-number-head">#</th><th class="resource-code-col">资源编码</th><th class="sticky-col">资源描述 / 物品</th><th class="start-date-col">起始日期</th><th class="standard-capacity-col"><span>标准产能</span><small>{{ shortDate(referenceDate) }}</small></th><th v-for="(date,index) in matrixDates" :key="date" :class="{ weekend: ['六','日'].includes(weekday(date)) }"><span>第{{ index + 1 }}天</span><small>{{ shortDate(date) }} 周{{ weekday(date) }}</small></th></tr></thead>
+            <tbody>
+              <tr v-for="(row, rowIndex) in actualRows" :key="row.processId">
+                <td class="row-number">{{ rowIndex + 1 }}</td><td class="resource-code-col"><b>{{ row.resourceCode }}</b></td><td class="sticky-col"><b>{{ row.process }}</b><small>{{ componentNode.name }}</small></td><td class="start-date-col">{{ month }}-01</td><td class="standard-capacity-col"><strong>{{ referenceCapacityFor(row)?.standardCapacity ?? '—' }}</strong><small v-if="referenceCapacityFor(row)">{{ referenceCapacityFor(row)?.priority === 2 ? '临时' : '长期' }}</small></td>
+                <td v-for="(date, colIndex) in matrixDates" :key="date" class="excel-cell" :class="[{ selected: isSelected(rowIndex,colIndex), corner: isSelectionCorner(rowIndex,colIndex), dirty: isDirty(row,date) }, itemStatus(row,date)]" :title="capacityHint(row, date)" @mousedown="startSelection(rowIndex,colIndex,$event)" @mouseenter="enterCell(rowIndex,colIndex)">
+                  <input v-model.number="row.values[date]" type="number" min="0" @focus="selectionStart = selectionStart || { row: rowIndex, col: colIndex }; selectionEnd = selectionEnd || { row: rowIndex, col: colIndex }" />
+                  <i v-if="isSelectionCorner(rowIndex,colIndex)" class="fill-handle" title="拖动下拉填充" @mousedown="startFill"></i>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="capacity-chart-section">
+        <div class="chart-heading">
+          <h3>{{ componentNode.name }}大工序日产能</h3>
+          <div class="chart-legend"><span v-for="(row, index) in actualRows" :key="row.processId"><i :style="{ background: chartColors[index % chartColors.length] }"></i>{{ row.process }}</span></div>
+        </div>
+        <div class="chart-layout">
+          <div class="chart-y-axis"><span v-for="tick in chartTicks" :key="tick">{{ tick }}</span><span>0</span></div>
+          <div class="chart-scroll">
+            <div class="capacity-chart" :style="{ width: `${Math.max(900, matrixDates.length * 68)}px` }">
+              <div class="chart-grid-lines"><i v-for="tick in chartTicks" :key="tick"></i><i></i></div>
+              <div class="chart-days">
+                <div v-for="date in matrixDates" :key="date" class="chart-day">
+                  <div class="chart-bars"><i v-for="(row, rowIndex) in actualRows" :key="row.processId" :style="{ height: chartBarHeight(row, date), background: chartColors[rowIndex % chartColors.length] }" :title="chartBarTitle(row, date)"></i></div>
+                  <b>{{ shortDate(date) }}</b><small>周{{ weekday(date) }}</small>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="calendar-section-heading"><h3>月度实际产能日历</h3><small>点击日期可切换上方表格的标准产能参考日</small></div>
       <div class="calendar-toolbar">
-        <div class="month-switch"><button @click="changeMonth(-1)"><AppIcon name="chevron-right" class="flip" /></button><h3>{{ calendarTitle }}</h3><button @click="changeMonth(1)"><AppIcon name="chevron-right" /></button><button class="today-button" @click="month = todayKey.slice(0, 7); selectedDate = todayKey">今天</button></div>
-        <div class="calendar-summary"><span>已录入物品</span><b>{{ actualRows.length }} 项</b><div><i style="width: 87.1%"></i></div></div>
+        <div class="month-switch"><button @click="changeMonth(-1)"><AppIcon name="chevron-right" class="flip" /></button><h3>{{ calendarTitle }}</h3><button @click="changeMonth(1)"><AppIcon name="chevron-right" /></button><button class="today-button" @click="goToday">今天</button></div>
       </div>
       <div class="calendar-grid item-calendar">
         <div v-for="day in ['一','二','三','四','五','六','日']" :key="day" class="calendar-week">周{{ day }}</div>
@@ -330,28 +426,6 @@ onUnmounted(() => document.removeEventListener('mouseup', finishPointerAction))
             <span v-if="!itemActuals(cell.date).length" class="no-items">未录入</span>
           </div>
         </button>
-      </div>
-
-      <div class="matrix-section excel-section">
-        <div class="matrix-heading">
-          <div><h3>物品实际生产明细</h3><p>拖动选择区域，支持 Ctrl+C / Ctrl+V 多行复制粘贴；拖动选区右下角可下拉填充。</p></div>
-          <div class="matrix-actions"><span v-if="dirtyCount" class="dirty-count">待保存 {{ dirtyCount }} 格</span><span v-if="normalizedSelection" class="selection-count">已选 {{ normalizedSelection.bottom - normalizedSelection.top + 1 }} × {{ normalizedSelection.right - normalizedSelection.left + 1 }}</span><button class="button ghost small" @click="copySelection()"><AppIcon name="clipboard" :size="15" />复制选区</button><button class="button ghost small" @click="pasteCells()"><AppIcon name="clipboard" :size="15" />粘贴</button><button class="button primary small" :disabled="saving || loading" @click="saveActuals"><AppIcon name="save" :size="15" />{{ saving ? '保存中…' : dirtyCount ? `保存 ${dirtyCount} 项修改` : '保存' }}</button></div>
-        </div>
-        <div class="matrix-wrap excel-wrap">
-          <table class="capacity-matrix excel-matrix" :style="{ width: `${444 + matrixDates.length * 78}px`, minWidth: `${444 + matrixDates.length * 78}px` }">
-            <thead><tr><th class="row-number-head">#</th><th class="resource-code-col">资源编码</th><th class="sticky-col">资源描述 / 物品</th><th class="start-date-col">起始日期</th><th v-for="(date,index) in matrixDates" :key="date" :class="{ weekend: ['六','日'].includes(weekday(date)) }"><span>第{{ index + 1 }}天</span><small>{{ shortDate(date) }} 周{{ weekday(date) }}</small></th></tr></thead>
-            <tbody>
-              <tr v-for="(row, rowIndex) in actualRows" :key="row.processId">
-                <td class="row-number">{{ rowIndex + 1 }}</td><td class="resource-code-col"><b>{{ row.resourceCode }}</b></td><td class="sticky-col"><b>{{ row.process }}</b><small>{{ componentNode.name }}</small></td><td class="start-date-col">{{ month }}-01</td>
-                <td v-for="(date, colIndex) in matrixDates" :key="date" class="excel-cell" :class="[{ selected: isSelected(rowIndex,colIndex), corner: isSelectionCorner(rowIndex,colIndex), dirty: isDirty(row,date) }, itemStatus(row,date)]" :title="capacityHint(row, date)" @mousedown="startSelection(rowIndex,colIndex,$event)" @mouseenter="enterCell(rowIndex,colIndex)">
-                  <input v-model.number="row.values[date]" type="number" min="0" @focus="selectionStart = selectionStart || { row: rowIndex, col: colIndex }; selectionEnd = selectionEnd || { row: rowIndex, col: colIndex }" />
-                  <i v-if="isSelectionCorner(rowIndex,colIndex)" class="fill-handle" title="拖动下拉填充" @mousedown="startFill"></i>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="matrix-tip"><AppIcon name="info" :size="15" /><span>表格中的每一行代表一个物品；任何编辑、粘贴和下拉填充都会立即反映到上方日历。</span></div>
       </div>
     </section>
   </div>

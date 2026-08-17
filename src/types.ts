@@ -9,7 +9,9 @@ export interface ProcessNode {
 
 export interface CapacityRecord {
   id: string
+  configured: boolean
   categoryId: string
+  categoryCode: string
   category: string
   componentId: string
   component: string
@@ -18,6 +20,7 @@ export interface CapacityRecord {
   process: string
   processCode: string
   resourceKey: string
+  resourceName: string
   effectiveDate: string
   endDate: string
   standardCapacity: number
@@ -28,12 +31,26 @@ export interface CapacityRecord {
   updatedBy: string
 }
 
+/** 工艺模板中的组件、工序和资源关系。 */
+export interface ProcessResourceRelation {
+  werks: string
+  categoryCode: string
+  categoryName: string
+  componentCode: string
+  componentName: string
+  processCode: string
+  processName: string
+  resourceCode: string
+  resourceName: string
+}
+
 export interface ActualRow {
   category: string
   component: string
   processId: string
   process: string
   resourceCode: string
+  resourceName: string
   values: Record<string, number | null>
 }
 
