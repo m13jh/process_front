@@ -290,18 +290,24 @@ a { color: inherit; text-decoration: none; }
 .overview-page { max-width: 1700px; }
 .advanced-filter-card {
   display: grid;
-  grid-template-columns: 120px repeat(3, minmax(180px, 1fr)) minmax(335px, 1.25fr) auto;
+  grid-template-columns: 110px minmax(170px, 1fr) minmax(190px, 1.1fr) minmax(190px, 1.1fr) 150px minmax(380px, 1.45fr) 170px;
+  grid-template-areas: "title category component process type dates actions";
   align-items: end;
   gap: 12px;
   min-height: 88px;
 }
-.advanced-filter-card .filter-title { min-width: 0; margin-right: 0; }
+.advanced-filter-card .filter-title { grid-area: title; min-width: 0; margin-right: 0; }
+.advanced-filter-card .category-filter { grid-area: category; }
+.advanced-filter-card .component-filter { grid-area: component; }
+.advanced-filter-card .process-filter { grid-area: process; }
+.advanced-filter-card .capacity-type-filter { grid-area: type; }
+.advanced-filter-card .date-range-filter { grid-area: dates; }
 .advanced-filter-card .field,
 .advanced-filter-card .process-filter,
 .advanced-filter-card .date-range-filter { width: 100%; min-width: 0; }
 .advanced-filter-card .search-select-trigger,
 .advanced-filter-card .clearable-date input { height: 40px; }
-.advanced-filter-card .filter-actions { margin-left: 0; }
+.advanced-filter-card .filter-actions { grid-area: actions; margin-left: 0; justify-content: flex-end; white-space: nowrap; }
 .advanced-filter-card .filter-actions .button { height: 40px; }
 .advanced-filter-card .clearable-date button { top: 11px; }
 .workspace-card {
@@ -320,6 +326,10 @@ a { color: inherit; text-decoration: none; }
 .strict-table .number-col,
 .strict-table .action-col { text-align: center !important; }
 .strict-table .date-cell { justify-content: center; }
+.row-actions { display: flex; align-items: center; justify-content: center; gap: 2px; }
+.danger-text { color: #cf3f52; }
+.danger-text:hover { background: #fff0f2; }
+.history-label { color: #909aaa; font-size: 11px; }
 .table-footer.enhanced-footer { flex: 0 0 64px; height: 64px; border-top: 1px solid var(--border); background: #fff; }
 .page-summary { display: flex; align-items: center; gap: 14px; }
 .page-summary label { display: flex; align-items: center; gap: 6px; }
@@ -335,10 +345,16 @@ a { color: inherit; text-decoration: none; }
 .tree-is-collapsed .data-heading { padding-left: 150px; }
 .tree-restore { top: 20px; left: 12px; }
 
-@media (max-width: 1400px) {
-  .advanced-filter-card { grid-template-columns: 105px repeat(3, minmax(150px, 1fr)) auto; }
-  .advanced-filter-card .date-range-filter { grid-column: 2 / 5; }
-  .advanced-filter-card .filter-actions { grid-column: 5; }
+@media (max-width: 1600px) {
+  .advanced-filter-card {
+    grid-template-columns: 105px repeat(4, minmax(140px, 1fr)) 170px;
+    grid-template-areas:
+      "title category component process type actions"
+      ". dates dates dates dates actions";
+    align-items: end;
+    row-gap: 10px;
+  }
+  .advanced-filter-card .filter-actions { align-self: stretch; align-items: flex-end; }
   .workspace-card { grid-template-columns: 340px minmax(0, 1fr); }
   .workspace-card.tree-is-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
 }
@@ -356,14 +372,15 @@ a { color: inherit; text-decoration: none; }
 .panel-heading { height: 60px; }
 .data-heading h2 { margin: 0; }
 .data-heading .button { height: 36px; }
-.strict-table { table-layout: fixed; min-width: 880px; }
-.strict-table th:first-child { width: 18%; }
-.strict-table th:nth-child(2) { width: 20%; }
-.strict-table th:nth-child(3) { width: 15%; }
-.strict-table th:nth-child(4) { width: 13%; }
-.strict-table th:nth-child(5) { width: 17%; }
-.strict-table th:nth-child(6) { width: 10%; }
-.strict-table th:nth-child(7) { width: 7%; }
+.strict-table { table-layout: fixed; min-width: 1120px; }
+.strict-table th:first-child { width: 14%; }
+.strict-table th:nth-child(2) { width: 17%; }
+.strict-table th:nth-child(3) { width: 13%; }
+.strict-table th:nth-child(4) { width: 9%; }
+.strict-table th:nth-child(5) { width: 11%; }
+.strict-table th:nth-child(6) { width: 11%; }
+.strict-table th:nth-child(7) { width: 8%; }
+.strict-table th:nth-child(8) { width: 17%; }
 .strict-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strict-table .date-cell { justify-content: center; white-space: nowrap; }
 .maintenance-card { scroll-margin-top: 20px; }

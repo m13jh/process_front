@@ -131,12 +131,15 @@ function goToday() {
 
 function effectiveCapacityFor(row: ActualRow, date: string) {
   const matched = componentRecords.value
-    .filter(item => item.processId === row.processId && item.resourceKey === row.resourceCode
-      && item.effectiveDate <= date && (!item.endDate || item.endDate >= date))
+    .filter(item => item.processId === row.processId && item.resourceKey === row.resourceCode)
   const latest = (items: CapacityRecord[]) => [...items].sort((a, b) =>
     b.effectiveDate.localeCompare(a.effectiveDate) || b.updatedAt.localeCompare(a.updatedAt))[0]
-  return latest(matched.filter(item => item.priority === 2))
-    || latest(matched.filter(item => item.priority === 1))
+  const temporary = latest(matched.filter(item => item.priority === 2
+    && item.effectiveDate <= date && !!item.endDate && item.endDate >= date))
+  // 长期产能的时间轴由每个版本的开始日期决定，取当天之前最新的一条。
+  // 这样新版本开始当天自动切换，也兼容历史数据中长期记录误填结束日期的情况。
+  const longTerm = latest(matched.filter(item => item.priority === 1 && item.effectiveDate <= date))
+  return temporary || longTerm
 }
 
 function itemStatus(row: ActualRow, date: string) {

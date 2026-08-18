@@ -17,8 +17,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return result.data
 }
 
-export function getBaseCapacity() {
-  return request<BaseProcCap[]>('/api/capacity/base')
+export function getBaseCapacity(priority?: number) {
+  const query = priority ? `?priority=${priority}` : ''
+  return request<BaseProcCap[]>(`/api/capacity/base${query}`)
 }
 
 export function getProcessRelations() {
@@ -55,12 +56,19 @@ export function updateBaseCapacity(guid: string, data: {
   })
 }
 
+export function deleteTemporaryCapacity(guid: string, operator = 'm13jh') {
+  const params = new URLSearchParams({ operator })
+  return request<null>(`/api/capacity/base/${encodeURIComponent(guid)}?${params}`, {
+    method: 'DELETE',
+  })
+}
+
 export function getActualCapacity(zjdl: string, zjxl: string, month: string) {
   const params = new URLSearchParams({ zjdl, zjxl, month })
   return request<ProdProcCap[]>(`/api/capacity/actual?${params}`)
 }
 
-export function saveActualCapacity(items: ActualCapacitySaveItem[], operator = '王晓敏') {
+export function saveActualCapacity(items: ActualCapacitySaveItem[], operator = 'm13jh') {
   return request<number>('/api/capacity/actual/batch', {
     method: 'POST', body: JSON.stringify({ operator, items }),
   })
